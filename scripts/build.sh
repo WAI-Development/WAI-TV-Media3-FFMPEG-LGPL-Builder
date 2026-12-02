@@ -1,0 +1,333 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+WORK="${1:-/tmp/media3-ffmpeg-work}"
+DIST="${2:-$ROOT/dist}"
+INCLUDE_X86_64="${INCLUDE_X86_64:-true}"
+
+MEDIA_TAG="1.11.1"
+FFMPEG_VERSION="6.0"
+FFMPEG_SHA256="57be87c22d9b49c112b6d24bc67d42508660e6b718b3db89c44e47e289137082"
+LIBYUV_COMMIT="2dd4257364d39c38d79465c4ddc4b93137fe729b"
+PR1591_PATCH_URL="https://raw.githubusercontent.com/Hawkynt/MediaDroyd/6c2b84f4825b4d205a987503b1d2bb321e8e929e/tools/ffmpeg/patches/0001-androidx-media-1591-ffmpeg-video-renderer.patch"
+PR1591_PATCH_SHA256="ee3d1c885e59990cb53769612a51b742e58f73bfd42fbf67aa34dd4573287509"
+
+NDK_VERSION="28.2.13676358"
+ANDROID_API=23
+
+: "${ANDROID_HOME:?ANDROID_HOME must be set}"
+NDK_PATH="$ANDROID_HOME/ndk/$NDK_VERSION"
+if [ ! -d "$NDK_PATH" ]; then
+  echo "ERROR: Expected NDK at $NDK_PATH" >&2
+  exit 1
+fi
+
+if [ "$INCLUDE_X86_64" = "true" ]; then
+  ABI_LIST="arm64-v8a armeabi-v7a x86_64"
+else
+  ABI_LIST="arm64-v8a armeabi-v7a"
+fi
+
+# Strictly LGPL-2.1 IPTV decoders (Video + Audio)
+VIDEO_DECODERS="h264 hevc mpeg2video mpeg1video mpeg4 vp8 vp9 h263"
+AUDIO_DECODERS="mp2 mp1 mp3 aac ac3 eac3 dca opus vorbis flac alac pcm_s16le pcm_s16be pcm_s24le pcm_u8 pcm_mulaw pcm_alaw"
+ENABLED_DECODERS="$VIDEO_DECODERS $AUDIO_DECODERS"
+
+JOBS="$(nproc 2>/dev/null || echo 4)"
+TOOLCHAIN_PREFIX="$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin"
+READELF_BIN="$TOOLCHAIN_PREFIX/llvm-readelf"
+
+echo "=== Media3 $MEDIA_TAG FFmpeg LGPL-2.1 Builder ==="
+echo "ABIs: $ABI_LIST"
+echo "NDK:  $NDK_PATH"
+echo "Jobs: $JOBS"
+
+mkdir -p "$WORK" "$DIST"
+cd "$WORK"
+
+# 1. Clone androidx/media 1.11.1 (Apache-2.0) and apply verified PR #1591 (Apache-2.0)
+if [ ! -d media ]; then
+  git clone --depth 1 --branch "$MEDIA_TAG" https://github.com/androidx/media.git
+fi
+
+PR_PATCH="$WORK/0001-androidx-media-1591-ffmpeg-video-renderer.patch"
+if [ ! -f "$PR_PATCH" ]; then
+  curl -fsSL "$PR1591_PATCH_URL" -o "$PR_PATCH"
+fi
+echo "$PR1591_PATCH_SHA256  $PR_PATCH" | sha256sum -c -
+
+cd "$WORK/media"
+if ! git log -1 --format=%s | grep -q "PR1591"; then
+  git apply "$PR_PATCH"
+  # Ensure FfmpegLibrary loads dynamic LGPL shared libraries explicitly in dependency order
+  python3 - <<'PY'
+from pathlib import Path
+p = Path("libraries/decoder_ffmpeg/src/main/java/androidx/media3/decoder/ffmpeg/FfmpegLibrary.java")
+src = p.read_text(encoding="utf-8")
+old = 'new LibraryLoader("ffmpegJNI")'
+new = 'new LibraryLoader("avutil", "swresample", "avcodec", "swscale", "yuv", "ffmpegJNI")'
+assert old in src, "Expected LibraryLoader(\"ffmpegJNI\") in FfmpegLibrary.java"
+p.write_text(src.replace(old, new, 1), encoding="utf-8")
+PY
+  git add -A
+  git -c user.name="Builder" -c user.email="builder@localhost" -c commit.gpgsign=false \
+    commit -qm "Apply Apache-2.0 PR1591 FfmpegVideoRenderer"
+fi
+
+MODULE_MAIN="$WORK/media/libraries/decoder_ffmpeg/src/main"
+
+# 2. Fetch FFmpeg 6.0 (LGPL-2.1-or-later) and apply LGPL-only patch
+if [ ! -d "$MODULE_MAIN/jni/ffmpeg" ]; then
+  FFMPEG_TAR="$WORK/ffmpeg-$FFMPEG_VERSION.tar.xz"
+  curl -fsSL "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz" -o "$FFMPEG_TAR"
+  echo "$FFMPEG_SHA256  $FFMPEG_TAR" | sha256sum -c -
+  tar -xJf "$FFMPEG_TAR" -C "$MODULE_MAIN/jni"
+  mv "$MODULE_MAIN/jni/ffmpeg-$FFMPEG_VERSION" "$MODULE_MAIN/jni/ffmpeg"
+  (cd "$MODULE_MAIN/jni/ffmpeg" && patch -p1 < "$ROOT/patches/ffmpeg-lgpl-only.patch")
+fi
+
+# 3. Fetch libyuv (BSD-3-Clause)
+if [ ! -d "$MODULE_MAIN/jni/libyuv" ]; then
+  git clone https://chromium.googlesource.com/libyuv/libyuv "$MODULE_MAIN/jni/libyuv"
+  git -C "$MODULE_MAIN/jni/libyuv" checkout "$LIBYUV_COMMIT"
+fi
+
+# 4. Build libyuv.so (shared, 16 KB aligned) for selected ABIs
+echo "=== Building libyuv.so ==="
+cd "$MODULE_MAIN/jni/libyuv"
+for abi in $ABI_LIST; do
+  rm -rf "build-$abi"
+  mkdir -p "build-$abi" "android-libs/$abi"
+  cmake -S . -B "build-$abi" \
+    -G "Unix Makefiles" \
+    -DCMAKE_TOOLCHAIN_FILE="$NDK_PATH/build/cmake/android.toolchain.cmake" \
+    -DANDROID_ABI="$abi" \
+    -DANDROID_PLATFORM="$ANDROID_API" \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DBUILD_SHARED_LIBS=ON \
+    -DBUILD_STATIC_LIBS=OFF \
+    -DANDROID_STL=c++_shared \
+    -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-z,max-page-size=16384"
+  cmake --build "build-$abi" -j"$JOBS"
+  cp -L "build-$abi/libyuv.so" "android-libs/$abi/libyuv.so"
+done
+
+# 5. Build FFmpeg 6.0 shared libraries (strictly LGPL-2.1, zero GPL, 16 KB aligned)
+echo "=== Building FFmpeg $FFMPEG_VERSION (LGPL-2.1 shared) ==="
+COMMON_OPTIONS="
+  --target-os=android
+  --disable-static
+  --enable-shared
+  --disable-doc
+  --disable-programs
+  --disable-everything
+  --disable-avdevice
+  --disable-avformat
+  --disable-postproc
+  --disable-avfilter
+  --disable-symver
+  --enable-swresample
+  --enable-swscale
+  --enable-pic
+  --disable-v4l2-m2m
+  --disable-vulkan
+  --extra-ldexeflags=-pie
+"
+for dec in $ENABLED_DECODERS; do
+  COMMON_OPTIONS="$COMMON_OPTIONS --enable-decoder=$dec"
+done
+
+audit_ffmpeg_build() {
+  local abi="$1"
+  echo "--- Auditing FFmpeg LGPL compliance for $abi ---"
+  grep -q "^#define CONFIG_GPL 0$" config.h || { echo "AUDIT FAILED: CONFIG_GPL != 0 ($abi)" >&2; exit 1; }
+  grep -q "^#define CONFIG_NONFREE 0$" config.h || { echo "AUDIT FAILED: CONFIG_NONFREE != 0 ($abi)" >&2; exit 1; }
+  grep -q "^#define CONFIG_GPLV3 0$" config.h || { echo "AUDIT FAILED: CONFIG_GPLV3 != 0 ($abi)" >&2; exit 1; }
+  if find libavcodec -name 'ac3dsp_*aarch64*.o' -o -name 'ac3dsp_neon.o' | grep -q .; then
+    echo "AUDIT FAILED: GPL aarch64 AC-3 NEON object was compiled ($abi)" >&2
+    exit 1
+  fi
+  # Scan every compiled .o source file for GPL-only headers
+  local bad_sources=""
+  while IFS= read -r obj; do
+    local base="${obj%.o}"
+    for ext in c S asm; do
+      if [ -f "${base}.${ext}" ]; then
+        if grep -q -E 'GNU General Public License|GNU GPL' "${base}.${ext}" && \
+           ! grep -q -E 'Lesser General Public|Library General Public|LGPL' "${base}.${ext}"; then
+          bad_sources="${bad_sources} ${base}.${ext}"
+        fi
+      fi
+    done
+  done < <(find libavcodec libavutil libswresample libswscale -name '*.o')
+  if [ -n "$bad_sources" ]; then
+    echo "AUDIT FAILED: GPL-only source compiled into $abi:$bad_sources" >&2
+    exit 1
+  fi
+  echo "LGPL object audit PASSED for $abi."
+}
+
+cd "$MODULE_MAIN/jni/ffmpeg"
+for abi in $ABI_LIST; do
+  echo "--- Configuring & building FFmpeg for $abi ---"
+  case "$abi" in
+    arm64-v8a)
+      ./configure \
+        --libdir="android-libs/$abi" \
+        --arch=aarch64 \
+        --cpu=armv8-a \
+        --cross-prefix="$TOOLCHAIN_PREFIX/aarch64-linux-android${ANDROID_API}-" \
+        --cc="$TOOLCHAIN_PREFIX/aarch64-linux-android${ANDROID_API}-clang" \
+        --cxx="$TOOLCHAIN_PREFIX/aarch64-linux-android${ANDROID_API}-clang++" \
+        --nm="$TOOLCHAIN_PREFIX/llvm-nm" \
+        --ar="$TOOLCHAIN_PREFIX/llvm-ar" \
+        --ranlib="$TOOLCHAIN_PREFIX/llvm-ranlib" \
+        --strip="$TOOLCHAIN_PREFIX/llvm-strip" \
+        --extra-ldflags="-Wl,-z,max-page-size=16384" \
+        $COMMON_OPTIONS
+      ;;
+    armeabi-v7a)
+      ./configure \
+        --libdir="android-libs/$abi" \
+        --arch=arm \
+        --cpu=armv7-a \
+        --cross-prefix="$TOOLCHAIN_PREFIX/armv7a-linux-androideabi${ANDROID_API}-" \
+        --cc="$TOOLCHAIN_PREFIX/armv7a-linux-androideabi${ANDROID_API}-clang" \
+        --cxx="$TOOLCHAIN_PREFIX/armv7a-linux-androideabi${ANDROID_API}-clang++" \
+        --nm="$TOOLCHAIN_PREFIX/llvm-nm" \
+        --ar="$TOOLCHAIN_PREFIX/llvm-ar" \
+        --ranlib="$TOOLCHAIN_PREFIX/llvm-ranlib" \
+        --strip="$TOOLCHAIN_PREFIX/llvm-strip" \
+        --extra-cflags="-march=armv7-a -mfloat-abi=softfp" \
+        --extra-ldflags="-Wl,--fix-cortex-a8 -Wl,-z,max-page-size=16384" \
+        $COMMON_OPTIONS
+      ;;
+    x86_64)
+      ./configure \
+        --libdir="android-libs/$abi" \
+        --arch=x86_64 \
+        --cpu=x86-64 \
+        --cross-prefix="$TOOLCHAIN_PREFIX/x86_64-linux-android${ANDROID_API}-" \
+        --cc="$TOOLCHAIN_PREFIX/x86_64-linux-android${ANDROID_API}-clang" \
+        --cxx="$TOOLCHAIN_PREFIX/x86_64-linux-android${ANDROID_API}-clang++" \
+        --nm="$TOOLCHAIN_PREFIX/llvm-nm" \
+        --ar="$TOOLCHAIN_PREFIX/llvm-ar" \
+        --ranlib="$TOOLCHAIN_PREFIX/llvm-ranlib" \
+        --strip="$TOOLCHAIN_PREFIX/llvm-strip" \
+        --disable-asm \
+        --extra-ldflags="-Wl,-z,max-page-size=16384" \
+        $COMMON_OPTIONS
+      ;;
+  esac
+  make -j"$JOBS"
+  audit_ffmpeg_build "$abi"
+  make install-libs
+  make clean
+done
+
+# 6. Copy dereferenced shared .so libraries into jniLibs so AGP packages them into the AAR
+echo "=== Staging dynamic .so libraries into jniLibs ==="
+rm -rf "$MODULE_MAIN/jniLibs"
+for abi in $ABI_LIST; do
+  mkdir -p "$MODULE_MAIN/jniLibs/$abi"
+  for lib in libavutil.so libswresample.so libavcodec.so libswscale.so; do
+    cp -L "$MODULE_MAIN/jni/ffmpeg/android-libs/$abi/$lib" "$MODULE_MAIN/jniLibs/$abi/$lib"
+  done
+  cp -L "$MODULE_MAIN/jni/libyuv/android-libs/$abi/libyuv.so" "$MODULE_MAIN/jniLibs/$abi/libyuv.so"
+done
+
+# 7. Configure Gradle ABI filters, NDK 28, and c++_shared in libraries/decoder_ffmpeg/build.gradle.kts
+cd "$WORK/media"
+ABI_FILTERS_KT="$(python3 -c 'import sys; print(", ".join(f"\"{a}\"" for a in sys.argv[1].split()))' "$ABI_LIST")"
+python3 - "$ABI_FILTERS_KT" "$NDK_VERSION" <<'PY'
+import sys
+from pathlib import Path
+abi_filters, ndk_version = sys.argv[1], sys.argv[2]
+p = Path("libraries/decoder_ffmpeg/build.gradle.kts")
+src = p.read_text(encoding="utf-8")
+injection = f"""android {{
+  ndkVersion = "{ndk_version}"
+  defaultConfig {{
+    externalNativeBuild {{
+      cmake {{
+        arguments("-DANDROID_STL=c++_shared")
+        abiFilters({abi_filters})
+      }}
+    }}
+  }}
+"""
+assert "android {" in src, "Expected android { block in decoder_ffmpeg/build.gradle.kts"
+p.write_text(src.replace("android {", injection, 1), encoding="utf-8")
+PY
+
+# 8. Assemble Media3 decoder_ffmpeg release AAR
+echo "=== Running Gradle :lib-decoder-ffmpeg:assembleRelease ==="
+./gradlew :lib-decoder-ffmpeg:assembleRelease --no-daemon
+
+AAR_SRC="$(find libraries/decoder_ffmpeg/build/outputs/aar -name '*release*.aar' | head -n 1)"
+if [ -z "$AAR_SRC" ]; then
+  echo "ERROR: Release AAR not found!" >&2
+  exit 1
+fi
+
+OUT_AAR="$DIST/media3-decoder-ffmpeg-lgpl-$MEDIA_TAG.aar"
+cp "$AAR_SRC" "$OUT_AAR"
+
+# 9. Final AAR Audit (classes, dynamic libs, DT_NEEDED, 16 KB alignment, LGPL strings)
+echo "=== Auditing final AAR: $OUT_AAR ==="
+AUDIT_DIR="$(mktemp -d)"
+trap 'rm -rf "$AUDIT_DIR"' EXIT
+unzip -q "$OUT_AAR" -d "$AUDIT_DIR"
+
+# 9a. Verify Java classes
+for cls in FfmpegLibrary.class FfmpegAudioRenderer.class ExperimentalFfmpegVideoRenderer.class; do
+  jar tf "$AUDIT_DIR/classes.jar" | grep -q "$cls" || { echo "AUDIT FAILED: Missing $cls in classes.jar" >&2; exit 1; }
+done
+
+# 9b. Verify native libs, DT_NEEDED, LGPL strings, and 16 KB alignment
+SYSTEM_LIBS_RE='^(libc\.so|libm\.so|libdl\.so|liblog\.so|libandroid\.so|libz\.so|libjnigraphics\.so|libOpenSLES\.so)$'
+for abi in $ABI_LIST; do
+  ABI_DIR="$AUDIT_DIR/jni/$abi"
+  echo "--- Auditing AAR ABI: $abi ---"
+  for req in libavutil.so libswresample.so libavcodec.so libswscale.so libyuv.so libc++_shared.so libffmpegJNI.so; do
+    [ -f "$ABI_DIR/$req" ] || { echo "AUDIT FAILED: Missing $req in jni/$abi" >&2; exit 1; }
+  done
+
+  # Verify LGPL license string in libavcodec.so and zero GPL/x264/x265 strings
+  if strings -a "$ABI_DIR/libavcodec.so" | grep -q -E -- '--enable-gpl|--enable-nonfree|libx264|libx265'; then
+    echo "AUDIT FAILED: GPL/nonfree string found in $abi/libavcodec.so" >&2
+    exit 1
+  fi
+
+  for so in "$ABI_DIR"/*.so; do
+    so_name="$(basename "$so")"
+    # Verify DT_NEEDED entries
+    while IFS= read -r needed; do
+      [ -z "$needed" ] && continue
+      if echo "$needed" | grep -q -E '\.so\.[0-9]+$'; then
+        echo "AUDIT FAILED: Versioned SONAME dependency '$needed' in $abi/$so_name" >&2
+        exit 1
+      fi
+      if ! echo "$needed" | grep -q -E "$SYSTEM_LIBS_RE"; then
+        [ -f "$ABI_DIR/$needed" ] || { echo "AUDIT FAILED: Unresolved dependency '$needed' in $abi/$so_name" >&2; exit 1; }
+      fi
+    done < <("$READELF_BIN" -d "$so" | sed -n 's/.*(NEEDED).*Shared library: \[\(.*\)\]/\1/p')
+
+    # Verify 16 KB ELF LOAD alignment on 64-bit ABIs
+    if [ "$abi" = "arm64-v8a" ] || [ "$abi" = "x86_64" ]; then
+      BAD_ALIGN="$("$READELF_BIN" -lW "$so" | awk '$1=="LOAD" { a=$NF; if (a != "0x4000" && a != "0x10000" && a != "0x20000") print a }')"
+      if [ -n "$BAD_ALIGN" ]; then
+        echo "AUDIT FAILED: $abi/$so_name is NOT 16 KB aligned: $BAD_ALIGN" >&2
+        "$READELF_BIN" -lW "$so" | grep LOAD >&2
+        exit 1
+      fi
+    fi
+  done
+done
+
+(cd "$DIST" && sha256sum "$(basename "$OUT_AAR")" > "$(basename "$OUT_AAR").sha256")
+echo "=== ALL AUDITS PASSED ==="
+ls -lh "$OUT_AAR"
+cat "$OUT_AAR.sha256"
+unzip -l "$OUT_AAR" | grep '\.so$'

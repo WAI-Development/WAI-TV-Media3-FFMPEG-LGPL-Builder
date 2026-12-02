@@ -1,0 +1,80 @@
+name: Build Media3 1.11.1 FFmpeg LGPL-2.1 AAR
+
+on:
+  workflow_dispatch:
+    inputs:
+      include_x86_64:
+        description: "Incluir x86_64 (necesario para probar en el emulador Android de Windows/Linux)"
+        required: false
+        default: true
+        type: boolean
+      create_release:
+        description: "Publicar el .aar como GitHub Release al finalizar"
+        required: false
+        default: false
+        type: boolean
+      release_tag:
+        description: "Tag del GitHub Release (solo si create_release=true)"
+        required: false
+        default: "v1.11.1-lgpl-1"
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout builder recipe
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install Android NDK 28.2.13676358 and CMake 3.22.1
+        shell: bash
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "ndk;28.2.13676358" \
+            "cmake;3.22.1"
+
+      - name: Normalize line endings (LF)
+        shell: bash
+        run: |
+          sed -i 's/\r$//' scripts/*.sh patches/*.patch
+
+      - name: Build and audit Media3 1.11.1 FFmpeg LGPL-2.1 AAR
+        shell: bash
+        env:
+          INCLUDE_X86_64: ${{ inputs.include_x86_64 }}
+        run: |
+          bash scripts/build.sh "/tmp/media3-ffmpeg-work" "$GITHUB_WORKSPACE/dist"
+
+      - name: Upload AAR artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: media3-decoder-ffmpeg-lgpl-1.11.1
+          path: |
+            dist/media3-decoder-ffmpeg-lgpl-1.11.1.aar
+            dist/media3-decoder-ffmpeg-lgpl-1.11.1.aar.sha256
+            NOTICE
+            COPYING.LGPL-2.1
+          retention-days: 90
+
+      - name: Create GitHub Release (optional)
+        if: ${{ inputs.create_release == true }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ inputs.release_tag }}"
+          gh release create "$TAG" \
+            dist/media3-decoder-ffmpeg-lgpl-1.11.1.aar \
+            dist/media3-decoder-ffmpeg-lgpl-1.11.1.aar.sha256 \
+            --title "Media3 1.11.1 FFmpeg Decoder $TAG (Apache-2.0 + LGPL-2.1)" \
+            --notes "Módulo oficial androidx/media 1.11.1 decoder_ffmpeg + PR #1591 (FfmpegVideoRenderer, Apache-2.0) + libyuv (BSD-3) + FFmpeg 6.0 enlazado dinámicamente bajo LGPL-2.1 estricto (cero GPL) y alineado a 16 KB en ABIs de 64 bits."

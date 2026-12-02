@@ -1,0 +1,29 @@
+Media3 FFmpeg Decoder (Audio + Video, LGPL-2.1-only build)
+==========================================================
+
+This artifact combines the following open-source components, with ZERO GPL or
+non-free components enabled:
+
+1. AndroidX Media3 (tag 1.11.1) - libraries/decoder_ffmpeg
+   Copyright (C) The Android Open Source Project
+   License: Apache License, Version 2.0
+   Source: https://github.com/androidx/media/tree/1.11.1
+
+2. AndroidX Media3 Pull Request #1591 ("Implement an FfmpegVideoRenderer")
+   (based on google/ExoPlayer#7132, adapted for Media3 1.11.1)
+   License: Apache License, Version 2.0
+   Source: https://github.com/androidx/media/pull/1591
+
+3. libyuv (pinned commit 2dd4257364d39c38d79465c4ddc4b93137fe729b)
+   Copyright (C) The LibYuv Project Authors
+   License: BSD-3-Clause
+   Source: https://chromium.googlesource.com/libyuv/libyuv
+
+4. FFmpeg 6.0 (dynamically linked shared libraries: libavutil.so,
+   libswresample.so, libavcodec.so, libswscale.so)
+   Copyright (C) The FFmpeg Developers
+   License: GNU Lesser General Public License v2.1 or later (LGPL-2.1-or-later)
+   Source: https://ffmpeg.org/releases/ffmpeg-6.0.tar.xz
+   Modifications: patches/ffmpeg-lgpl-only.patch removes GPL-licensed aarch64
+   AC-3 NEON assembly (adapted from putdotio/media3-ffmpeg-decoder).
+   Full LGPL-2.1 license text is included in COPYING.LGPL-2.1.
