@@ -144,7 +144,7 @@ audit_ffmpeg_build() {
   grep -q "^#define CONFIG_GPL 0$" config.h || { echo "AUDIT FAILED: CONFIG_GPL != 0 ($abi)" >&2; exit 1; }
   grep -q "^#define CONFIG_NONFREE 0$" config.h || { echo "AUDIT FAILED: CONFIG_NONFREE != 0 ($abi)" >&2; exit 1; }
   grep -q "^#define CONFIG_GPLV3 0$" config.h || { echo "AUDIT FAILED: CONFIG_GPLV3 != 0 ($abi)" >&2; exit 1; }
-  if find libavcodec -name 'ac3dsp_*aarch64*.o' -o -name 'ac3dsp_neon.o' | grep -q .; then
+  if find libavcodec/aarch64 -name 'ac3dsp_*.o' 2>/dev/null | grep -q .; then
     echo "AUDIT FAILED: GPL aarch64 AC-3 NEON object was compiled ($abi)" >&2
     exit 1
   fi
