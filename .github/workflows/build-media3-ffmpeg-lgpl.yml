@@ -31,7 +31,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "21"
@@ -47,7 +47,7 @@ jobs:
       - name: Normalize line endings (LF)
         shell: bash
         run: |
-          sed -i 's/\r$//' scripts/*.sh patches/*.patch
+          sed -i 's/\r$//' scripts/*.sh
 
       - name: Build and audit Media3 1.11.1 FFmpeg LGPL-2.1 AAR
         shell: bash

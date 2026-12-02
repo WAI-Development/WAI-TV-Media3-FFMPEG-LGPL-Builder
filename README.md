@@ -5,7 +5,7 @@ Este repositorio contiene **únicamente** la receta, parches y el flujo de GitHu
 - **Módulo `decoder_ffmpeg` de `androidx/media` `1.11.1`** (Apache-2.0).
 - **PR oficial [`androidx/media#1591`](https://github.com/androidx/media/pull/1591)** (`ExperimentalFfmpegVideoRenderer`, Apache-2.0).
 - **`libyuv`** (BSD-3-Clause) compilado como `.so` dinámica.
-- **FFmpeg 6.0** compilado **estrictamente LGPL-2.1** (`--disable-gpl --disable-nonfree --enable-shared`), enlazado dinámicamente (`libavutil.so`, `libswresample.so`, `libavcodec.so`, `libswscale.so`) y con `patches/ffmpeg-lgpl-only.patch` para excluir el ensamblador GPL de AC-3 en `aarch64`.
+- **FFmpeg 6.0** (upstream sin parches) compilado **estrictamente LGPL-2.1** (`--disable-gpl --disable-nonfree --enable-shared`), enlazado dinámicamente (`libavutil.so`, `libswresample.so`, `libavcodec.so`, `libswscale.so`) y verificado archivo por archivo en CI.
 - **Auditoría automática en CI:**
   1. `CONFIG_GPL=0`, `CONFIG_NONFREE=0`, `CONFIG_GPLV3=0`.
   2. Escaneo de cada archivo objeto `.o` compilado de FFmpeg para comprobar cero archivos fuente GPL.

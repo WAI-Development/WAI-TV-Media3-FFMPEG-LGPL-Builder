@@ -24,6 +24,6 @@ non-free components enabled:
    Copyright (C) The FFmpeg Developers
    License: GNU Lesser General Public License v2.1 or later (LGPL-2.1-or-later)
    Source: https://ffmpeg.org/releases/ffmpeg-6.0.tar.xz
-   Modifications: patches/ffmpeg-lgpl-only.patch removes GPL-licensed aarch64
-   AC-3 NEON assembly (adapted from putdotio/media3-ffmpeg-decoder).
+   Modifications: None (unmodified upstream FFmpeg 6.0, configured strictly
+   without GPL/nonfree options and verified per compiled object file in CI).
    Full LGPL-2.1 license text is included in COPYING.LGPL-2.1.

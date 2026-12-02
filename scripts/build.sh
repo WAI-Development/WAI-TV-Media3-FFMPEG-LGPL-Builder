@@ -77,14 +77,13 @@ fi
 
 MODULE_MAIN="$WORK/media/libraries/decoder_ffmpeg/src/main"
 
-# 2. Fetch FFmpeg 6.0 (LGPL-2.1-or-later) and apply LGPL-only patch
+# 2. Fetch FFmpeg 6.0 (LGPL-2.1-or-later, unmodified upstream tarball)
 if [ ! -d "$MODULE_MAIN/jni/ffmpeg" ]; then
   FFMPEG_TAR="$WORK/ffmpeg-$FFMPEG_VERSION.tar.xz"
   curl -fsSL "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz" -o "$FFMPEG_TAR"
   echo "$FFMPEG_SHA256  $FFMPEG_TAR" | sha256sum -c -
   tar -xJf "$FFMPEG_TAR" -C "$MODULE_MAIN/jni"
   mv "$MODULE_MAIN/jni/ffmpeg-$FFMPEG_VERSION" "$MODULE_MAIN/jni/ffmpeg"
-  (cd "$MODULE_MAIN/jni/ffmpeg" && patch -p1 < "$ROOT/patches/ffmpeg-lgpl-only.patch")
 fi
 
 # 3. Fetch libyuv (BSD-3-Clause)
@@ -117,6 +116,7 @@ done
 echo "=== Building FFmpeg $FFMPEG_VERSION (LGPL-2.1 shared) ==="
 COMMON_OPTIONS="
   --target-os=android
+  --enable-cross-compile
   --disable-static
   --enable-shared
   --disable-doc
@@ -184,6 +184,7 @@ for abi in $ABI_LIST; do
         --ar="$TOOLCHAIN_PREFIX/llvm-ar" \
         --ranlib="$TOOLCHAIN_PREFIX/llvm-ranlib" \
         --strip="$TOOLCHAIN_PREFIX/llvm-strip" \
+        --extra-cflags="-Wno-incompatible-function-pointer-types" \
         --extra-ldflags="-Wl,-z,max-page-size=16384" \
         $COMMON_OPTIONS
       ;;
@@ -199,7 +200,7 @@ for abi in $ABI_LIST; do
         --ar="$TOOLCHAIN_PREFIX/llvm-ar" \
         --ranlib="$TOOLCHAIN_PREFIX/llvm-ranlib" \
         --strip="$TOOLCHAIN_PREFIX/llvm-strip" \
-        --extra-cflags="-march=armv7-a -mfloat-abi=softfp" \
+        --extra-cflags="-march=armv7-a -mfloat-abi=softfp -Wno-incompatible-function-pointer-types" \
         --extra-ldflags="-Wl,--fix-cortex-a8 -Wl,-z,max-page-size=16384" \
         $COMMON_OPTIONS
       ;;
@@ -216,6 +217,7 @@ for abi in $ABI_LIST; do
         --ranlib="$TOOLCHAIN_PREFIX/llvm-ranlib" \
         --strip="$TOOLCHAIN_PREFIX/llvm-strip" \
         --disable-asm \
+        --extra-cflags="-Wno-incompatible-function-pointer-types" \
         --extra-ldflags="-Wl,-z,max-page-size=16384" \
         $COMMON_OPTIONS
       ;;
