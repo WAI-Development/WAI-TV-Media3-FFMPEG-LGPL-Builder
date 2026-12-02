@@ -1,6 +1,11 @@
 name: Build Media3 1.11.1 FFmpeg LGPL-2.1 AAR
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - "scripts/**"
+      - ".github/workflows/**"
   workflow_dispatch:
     inputs:
       include_x86_64:
@@ -16,7 +21,7 @@ on:
       release_tag:
         description: "Tag del GitHub Release (solo si create_release=true)"
         required: false
-        default: "v1.11.1-lgpl-1"
+        default: "v1.11.1-lgpl-2"
         type: string
 
 permissions:
@@ -52,7 +57,7 @@ jobs:
       - name: Build and audit Media3 1.11.1 FFmpeg LGPL-2.1 AAR
         shell: bash
         env:
-          INCLUDE_X86_64: ${{ inputs.include_x86_64 }}
+          INCLUDE_X86_64: ${{ github.event_name == 'workflow_dispatch' && format('{0}', inputs.include_x86_64) || 'true' }}
         run: |
           bash scripts/build.sh "/tmp/media3-ffmpeg-work" "$GITHUB_WORKSPACE/dist"
 

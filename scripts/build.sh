@@ -72,6 +72,164 @@ src = src.replace(old, new, 1)
 # Media3 1.11.1 MimeTypes does not define VIDEO_PRORES constant yet (added post-1.11.1)
 src = src.replace("case MimeTypes.VIDEO_PRORES:", 'case "video/prores":')
 p.write_text(src, encoding="utf-8")
+
+# Render to ANativeWindow using WINDOW_FORMAT_RGBA_8888 + libyuv SIMD color-space conversion
+# (U420ToABGR / H420ToABGR / I420ToABGR). HAL_PIXEL_FORMAT_YV12 via ANativeWindow_lock is not
+# guaranteed by the Android NDK contract and produces a solid green screen on Android Emulators
+# (minigbm/gfxstream), TextureView, and several Android TV SoCs.
+jni_path = Path("libraries/decoder_ffmpeg/src/main/jni/ffmpeg_jni.cc")
+jni = jni_path.read_text(encoding="utf-8")
+
+replacements = [
+    (
+        "#include <libyuv/scale.h>",
+        "#include <libyuv/convert_argb.h>\n#include <libyuv/scale.h>",
+    ),
+    (
+        "// Android YUV format. See:\n"
+        "// https://developer.android.com/reference/android/graphics/ImageFormat.html#YV12.\n"
+        "const int kImageFormatYV12 = 0x32315659;\n",
+        "",
+    ),
+    (
+        "    jfieldID pts_field;\n"
+        "    jmethodID init_for_yuv_frame_method;",
+        "    jfieldID pts_field;\n"
+        "    jfieldID colorspace_field;\n"
+        "    jmethodID init_for_yuv_frame_method;",
+    ),
+    (
+        "constexpr int AlignTo16(int value) { return (value + 15) & (~15); }\n",
+        "",
+    ),
+    (
+        "codecContext->extradata = (uint8_t *) av_malloc(size + AV_INPUT_BUFFER_PADDING_SIZE);",
+        "codecContext->extradata = (uint8_t *) av_mallocz(size + AV_INPUT_BUFFER_PADDING_SIZE);",
+    ),
+    (
+        '    jniContext->pts_field = env->GetFieldID(outputBufferClass, "timeUs", "J");\n'
+        '    jniContext->init_for_yuv_frame_method =',
+        '    jniContext->pts_field = env->GetFieldID(outputBufferClass, "timeUs", "J");\n'
+        '    jniContext->colorspace_field = env->GetFieldID(outputBufferClass, "colorspace", "I");\n'
+        '    jniContext->init_for_yuv_frame_method =',
+    ),
+    (
+        '        LOGD("init_for_yuv_frame_method! wh [%d,%d], buffer wh [%d,%d]", output_width, output_height, width, height);\n'
+        '    }',
+        '        LOGD("init_for_yuv_frame_method! wh [%d,%d], buffer wh [%d,%d]", output_width, output_height, width, height);\n'
+        '    }\n'
+        '    env->SetIntField(jOutputBuffer, jniContext->colorspace_field, color_space);',
+    ),
+    (
+        "        int rst = ANativeWindow_setBuffersGeometry(\n"
+        "                jniContext->native_window,\n"
+        "                displayedWidth,\n"
+        "                displayedHeight,\n"
+        "                kImageFormatYV12);",
+        "        int rst = ANativeWindow_setBuffersGeometry(\n"
+        "                jniContext->native_window,\n"
+        "                displayedWidth,\n"
+        "                displayedHeight,\n"
+        "                WINDOW_FORMAT_RGBA_8888);",
+    ),
+    (
+        "    auto data_object = env->GetObjectField(jOutputBuffer, jniContext->data_field);\n"
+        "    auto *data = reinterpret_cast<uint8_t *>(env->GetDirectBufferAddress(data_object));\n"
+        "\n"
+        "    auto frame_width = env->GetIntField(jOutputBuffer, jniContext->width_field);\n"
+        "    auto frame_height = env->GetIntField(jOutputBuffer, jniContext->height_field);\n"
+        "    int src_stride_y = frame_width;\n"
+        "    int src_stride_uv = (frame_width + 1) / 2;\n"
+        "    const int32_t height_uv = (frame_height + 1) / 2;\n"
+        "    const uint64_t src_length_y = src_stride_y * frame_height;\n"
+        "    const uint64_t src_length_uv = src_stride_uv * height_uv;\n"
+        "\n"
+        "    const int window_y_plane_size = native_window_buffer.stride * native_window_buffer.height;\n"
+        "    const int32_t window_uv_plane_height = (native_window_buffer.height + 1) / 2;\n"
+        "    const int window_uv_plane_stride = AlignTo16(native_window_buffer.stride / 2);\n"
+        "    const int window_v_plane_height = std::min(window_uv_plane_height, native_window_buffer.height);\n"
+        "    const int window_v_plane_size = window_v_plane_height * window_uv_plane_stride;\n"
+        "    const auto window_bits = reinterpret_cast<uint8_t *>(native_window_buffer.bits);\n"
+        "\n"
+        "    int copy_result = libyuv::I420Copy(\n"
+        "            data, src_stride_y,\n"
+        "            data + src_length_y, src_stride_uv,\n"
+        "            data + src_length_y + src_length_uv, src_stride_uv,\n"
+        "            window_bits, native_window_buffer.stride,\n"
+        "            window_bits + window_y_plane_size + window_v_plane_size, window_uv_plane_stride,\n"
+        "            window_bits + window_y_plane_size, window_uv_plane_stride,\n"
+        "            native_window_buffer.width, native_window_buffer.height\n"
+        "    );\n"
+        "    if (copy_result != 0) {\n"
+        "        ANativeWindow_unlockAndPost(jniContext->native_window);\n"
+        "        LOGE(\"I420Copy failed: %d\", copy_result);\n"
+        "        return VIDEO_DECODER_ERROR_OTHER;\n"
+        "    }",
+        "    auto data_object = env->GetObjectField(jOutputBuffer, jniContext->data_field);\n"
+        "    auto *data = data_object ? reinterpret_cast<uint8_t *>(env->GetDirectBufferAddress(data_object)) : nullptr;\n"
+        "    if (!data) {\n"
+        "        ANativeWindow_unlockAndPost(jniContext->native_window);\n"
+        "        LOGE(\"Output buffer data is null or not direct.\");\n"
+        "        return VIDEO_DECODER_ERROR_OTHER;\n"
+        "    }\n"
+        "\n"
+        "    auto frame_width = env->GetIntField(jOutputBuffer, jniContext->width_field);\n"
+        "    auto frame_height = env->GetIntField(jOutputBuffer, jniContext->height_field);\n"
+        "    auto colorspace = env->GetIntField(jOutputBuffer, jniContext->colorspace_field);\n"
+        "    int src_stride_y = frame_width;\n"
+        "    int src_stride_uv = (frame_width + 1) / 2;\n"
+        "    const int32_t height_uv = (frame_height + 1) / 2;\n"
+        "    const uint64_t src_length_y = static_cast<uint64_t>(src_stride_y) * frame_height;\n"
+        "    const uint64_t src_length_uv = static_cast<uint64_t>(src_stride_uv) * height_uv;\n"
+        "\n"
+        "    const int copy_width = std::min<int32_t>(frame_width, native_window_buffer.width);\n"
+        "    const int copy_height = std::min<int32_t>(frame_height, native_window_buffer.height);\n"
+        "    if (copy_width <= 0 || copy_height <= 0) {\n"
+        "        ANativeWindow_unlockAndPost(jniContext->native_window);\n"
+        "        return VIDEO_DECODER_SUCCESS;\n"
+        "    }\n"
+        "\n"
+        "    const int dst_stride = native_window_buffer.stride * 4;\n"
+        "    const auto window_bits = reinterpret_cast<uint8_t *>(native_window_buffer.bits);\n"
+        "\n"
+        "    // Convert I420 YUV to RGBA_8888 (libyuv ABGR = little-endian [R, G, B, A]).\n"
+        "    int copy_result;\n"
+        "    if (colorspace == 3) {\n"
+        "        copy_result = libyuv::U420ToABGR(\n"
+        "                data, src_stride_y,\n"
+        "                data + src_length_y, src_stride_uv,\n"
+        "                data + src_length_y + src_length_uv, src_stride_uv,\n"
+        "                window_bits, dst_stride,\n"
+        "                copy_width, copy_height\n"
+        "        );\n"
+        "    } else if (colorspace == 2 || (colorspace == 0 && frame_height >= 720)) {\n"
+        "        copy_result = libyuv::H420ToABGR(\n"
+        "                data, src_stride_y,\n"
+        "                data + src_length_y, src_stride_uv,\n"
+        "                data + src_length_y + src_length_uv, src_stride_uv,\n"
+        "                window_bits, dst_stride,\n"
+        "                copy_width, copy_height\n"
+        "        );\n"
+        "    } else {\n"
+        "        copy_result = libyuv::I420ToABGR(\n"
+        "                data, src_stride_y,\n"
+        "                data + src_length_y, src_stride_uv,\n"
+        "                data + src_length_y + src_length_uv, src_stride_uv,\n"
+        "                window_bits, dst_stride,\n"
+        "                copy_width, copy_height\n"
+        "        );\n"
+        "    }\n"
+        "    if (copy_result != 0) {\n"
+        "        ANativeWindow_unlockAndPost(jniContext->native_window);\n"
+        "        LOGE(\"YUV->RGBA conversion failed: %d\", copy_result);\n"
+        "        return VIDEO_DECODER_ERROR_OTHER;\n"
+        "    }",
+    ),
+]
+for old_s, new_s in replacements:
+    assert old_s in jni, f"Expected snippet not found in ffmpeg_jni.cc:\n{old_s}"
+    jni = jni.replace(old_s, new_s, 1)
+jni_path.write_text(jni, encoding="utf-8")
 PY
   git add -A
   git -c user.name="Builder" -c user.email="builder@localhost" -c commit.gpgsign=false \
