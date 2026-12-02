@@ -68,7 +68,10 @@ src = p.read_text(encoding="utf-8")
 old = 'new LibraryLoader("ffmpegJNI")'
 new = 'new LibraryLoader("avutil", "swresample", "avcodec", "swscale", "yuv", "ffmpegJNI")'
 assert old in src, "Expected LibraryLoader(\"ffmpegJNI\") in FfmpegLibrary.java"
-p.write_text(src.replace(old, new, 1), encoding="utf-8")
+src = src.replace(old, new, 1)
+# Media3 1.11.1 MimeTypes does not define VIDEO_PRORES constant yet (added post-1.11.1)
+src = src.replace("case MimeTypes.VIDEO_PRORES:", 'case "video/prores":')
+p.write_text(src, encoding="utf-8")
 PY
   git add -A
   git -c user.name="Builder" -c user.email="builder@localhost" -c commit.gpgsign=false \
@@ -267,11 +270,16 @@ PY
 echo "=== Running Gradle :lib-decoder-ffmpeg:assembleRelease ==="
 ./gradlew :lib-decoder-ffmpeg:assembleRelease --no-daemon
 
-AAR_SRC="$(find libraries/decoder_ffmpeg/build/outputs/aar -name '*release*.aar' | head -n 1)"
+AAR_SRC="$(find "$WORK/media/buildout" "$WORK/media/libraries/decoder_ffmpeg" -type f -name '*decoder*ffmpeg*release*.aar' 2>/dev/null | head -n 1 || true)"
+if [ -z "$AAR_SRC" ]; then
+  AAR_SRC="$(find "$WORK/media" -type f -name '*release*.aar' -path '*decoder*ffmpeg*' 2>/dev/null | head -n 1 || true)"
+fi
 if [ -z "$AAR_SRC" ]; then
   echo "ERROR: Release AAR not found!" >&2
+  find "$WORK/media" -type f -name '*.aar' >&2 || true
   exit 1
 fi
+echo "Found release AAR: $AAR_SRC"
 
 OUT_AAR="$DIST/media3-decoder-ffmpeg-lgpl-$MEDIA_TAG.aar"
 cp "$AAR_SRC" "$OUT_AAR"
